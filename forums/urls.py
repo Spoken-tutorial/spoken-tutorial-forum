@@ -20,6 +20,7 @@ urlpatterns = [
     # User account urls
     url(r'^accounts/login/', views.user_login, name='user_login'),
     url(r'^accounts/logout/', views.user_logout, name='user_logout'),
+    url(r'^sso/social-login/$', views.social_sso_login, name='social_sso_login'),
     url(r'^migrate', chenage_drupal_userid_spoken, name='chenage_drupal_userid_spoken'),
     url(r'^accounts/update-password/$', views.updatepassword, name='updatepassword'),
 

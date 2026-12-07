@@ -1,9 +1,16 @@
 from django.http import HttpResponseRedirect, HttpResponse
 from django.contrib.auth import login, logout
-from django.shortcuts import render_to_response
+from django.shortcuts import render
 from django.template.context_processors import csrf
 
 from forums.forms import UserLoginForm
+from forums.sso import (
+    SOCIAL_RETURN_SESSION_KEY,
+    SocialSSOError,
+    clean_next_url,
+    get_or_create_social_user,
+    verify_social_sso_token,
+)
 
 
 def user_login(request):
@@ -29,7 +36,7 @@ def user_login(request):
             'resetpasssucs': resetpasssucs
         }
         context.update(csrf(request))
-        return render_to_response('forums/templates/user-login.html', context)
+        return render(request, 'forums/templates/user-login.html', context)
     else:
         return HttpResponseRedirect('/')
 
@@ -49,7 +56,7 @@ def updatepassword(request):
             confirm = request.POST['confirm_new_password']
             if new_password == "" or confirm == "":
                 context['empty'] = True
-                return render_to_response("update-password.html", context)
+                return render(request, "update-password.html", context)
             if new_password == confirm:
                 user.set_password(new_password)
                 user.save()
@@ -61,16 +68,36 @@ def updatepassword(request):
                 return HttpResponseRedirect('/')
             else:
                 context['no_match'] = True
-                return render_to_response("forums/templates/update-password.html", context)
+                return render(request, "forums/templates/update-password.html", context)
         else:
-            return render_to_response("forums/templates/update-password.html", context)
+            return render(request, "forums/templates/update-password.html", context)
     else:
         form = UserLoginForm()
         context['form'] = form
         context['for_update_password'] = True
-        return render_to_response('website/templates/index.html', context)
+        return render(request, 'website/templates/index.html', context)
 
 def robots_txt(request):
     with open('robots.txt', 'r') as f:
         content = f.read()
     return HttpResponse(content, content_type="text/plain")
+
+
+def social_sso_login(request):
+    """Authenticate a Spoken Social learner via a short-lived signed JWT."""
+    token = request.GET.get('token', '')
+    next_url = clean_next_url(request.GET.get('next', '/'))
+
+    try:
+        claims = verify_social_sso_token(token)
+        user, _ = get_or_create_social_user(
+            email=claims.get('email', ''),
+            name=claims.get('name', ''),
+            swayam_sub=claims.get('swayam_sub', ''),
+        )
+    except SocialSSOError as exc:
+        return HttpResponse(exc.message, status=exc.status_code, content_type='text/plain')
+
+    login(request, user, backend='spoken_auth.backends.DrupalAuthBackend')
+    request.session[SOCIAL_RETURN_SESSION_KEY] = clean_next_url(claims.get('return_to', '/'))
+    return HttpResponseRedirect(next_url)

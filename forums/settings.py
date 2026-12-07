@@ -91,6 +91,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'forums.context_processors.social_integration',
             ],
         },
     },
@@ -324,3 +325,6 @@ LOGGING = {
 }
 
 VIDEO_PATH = os.getenv("VIDEO_PATH")
+
+FORUM_SSO_SECRET = os.getenv("FORUM_SSO_SECRET", "")
+SOCIAL_BASE_URL = (os.getenv("SOCIAL_BASE_URL") or "https://social.edupyramids.org").rstrip("/")

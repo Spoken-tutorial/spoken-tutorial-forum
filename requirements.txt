@@ -17,3 +17,4 @@ nltk==3.5
 sklearn==0.0
 requests>=2.25.0
 python-memcached==1.62
+PyJWT>=2.8.0

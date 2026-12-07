@@ -56,6 +56,14 @@
                         <!-- Collect the nav links, forms, and other content for toggling -->
                         <div class="collapse navbar-collapse" id="bs-example-navbar-collapse-1">
                             <ul class="nav navbar-nav navbar-right">
+                              {% if SOCIAL_RETURN_URL %}
+                              <li>
+                                <a href="{{ SOCIAL_RETURN_URL }}">
+                                    <span class="glyphicon glyphicon-arrow-left"></span>
+                                    Back to Social
+                                </a>
+                              </li>
+                              {% endif %}
                               {% if user|isadministrator %}
                               <li>
                                 <a href="{% url 'website:hidden_questions' %}">

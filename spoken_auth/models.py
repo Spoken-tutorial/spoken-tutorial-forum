@@ -12,10 +12,10 @@ class Group(models.Model):
 
 
 class Users(AbstractBaseUser):
-    id = models.IntegerField(primary_key=True)
+    id = models.AutoField(primary_key=True)
     username = models.CharField(max_length=100, unique=True)
     email = models.CharField(max_length=100, unique=True)
-    is_active = models.BooleanField()
+    is_active = models.BooleanField(default=True)
     groups = models.ManyToManyField(Group, related_name="user_groups", through='UserGroups')
     USERNAME_FIELD = 'username'
 
