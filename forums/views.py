@@ -5,6 +5,7 @@ from django.template.context_processors import csrf
 
 from forums.forms import UserLoginForm
 from forums.sso import (
+    SOCIAL_RETURN_SESSION_KEY,
     SocialSSOError,
     clean_next_url,
     get_or_create_social_user,
@@ -98,4 +99,5 @@ def social_sso_login(request):
         return HttpResponse(exc.message, status=exc.status_code, content_type='text/plain')
 
     login(request, user, backend='spoken_auth.backends.DrupalAuthBackend')
+    request.session[SOCIAL_RETURN_SESSION_KEY] = clean_next_url(claims.get('return_to', '/'))
     return HttpResponseRedirect(next_url)

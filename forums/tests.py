@@ -35,6 +35,7 @@ def _make_sso_token(
     exp_delta_seconds=60,
     audience=SOCIAL_SSO_AUDIENCE,
     issuer=SOCIAL_SSO_ISSUER,
+    return_to=None,
 ):
     now = datetime.now(timezone.utc)
     payload = {
@@ -47,6 +48,8 @@ def _make_sso_token(
         'iat': int(now.timestamp()),
         'exp': int((now + timedelta(seconds=exp_delta_seconds)).timestamp()),
     }
+    if return_to is not None:
+        payload['return_to'] = return_to
     return jwt.encode(payload, secret, algorithm=SOCIAL_SSO_ALGORITHM)
 
 
@@ -288,7 +291,37 @@ class SocialSSOTests(SimpleTestCase):
         res = self.client.get('/accounts/login/')
         self.assertEqual(res.status_code, 200)
         self.assertContains(res, 'Back to Social')
-        self.assertContains(res, 'https://social.edupyramids.org')
+        self.assertContains(res, 'https://social.edupyramids.org/')
+
+    @override_settings(
+        FORUM_SSO_SECRET=TEST_SSO_SECRET,
+        SOCIAL_BASE_URL='https://social.edupyramids.org',
+    )
+    def test_back_to_social_uses_session_return_to_and_sanitizes_unsafe_values(self):
+        token = _make_sso_token(
+            email='return.user@example.com',
+            jti='return-1',
+            return_to='/courses/linux/tutorials/3/video?step=1',
+        )
+        sso_res = self.client.get('/sso/social-login/?token=' + token)
+        self.assertEqual(sso_res.status_code, 302)
+
+        search_res = self.client.get('/search/')
+        self.assertEqual(search_res.status_code, 200)
+        self.assertContains(
+            search_res,
+            'href="https://social.edupyramids.org/courses/linux/tutorials/3/video?step=1"',
+        )
+
+        # Unsafe return_to values fall back to root
+        evil_token = _make_sso_token(
+            email='return.user@example.com',
+            jti='return-2',
+            return_to='https://evil.example.com/phish',
+        )
+        self.client.get('/sso/social-login/?token=' + evil_token)
+        search_res2 = self.client.get('/search/')
+        self.assertContains(search_res2, 'href="https://social.edupyramids.org/"')
 
 
 if __name__ == '__main__':

@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 SOCIAL_SSO_ISSUER = 'spoken-social'
 SOCIAL_SSO_AUDIENCE = 'spoken-forums'
 SOCIAL_SSO_ALGORITHM = 'HS256'
+SOCIAL_RETURN_SESSION_KEY = 'social_return_to'
 JTI_CACHE_TTL_SECONDS = 120
 
 
