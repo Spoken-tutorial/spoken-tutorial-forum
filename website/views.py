@@ -10,6 +10,7 @@ from django.db.models import Q, OuterRef, Subquery, Max, Count
 from django.core.mail import EmailMultiAlternatives
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.contrib.auth import get_user_model
+from forums.sso import SOCIAL_SSO_VERIFIED_SESSION_KEY
 from django.core.cache import cache
 
 from website.models import Question, Answer, Notification, AnswerComment
@@ -261,7 +262,7 @@ def get_question(request, question_id=None, pretty_url=None):
         'form': form,
         'label': label
     }
-    user_has_role = has_role(request.user)
+    user_has_role = has_role(request.user, request)
     context['require_recaptcha'] = not user_has_role
     context['recaptcha_site_key'] = settings.RECAPTCHA_SITE_KEY
     context.update(csrf(request))
@@ -280,7 +281,7 @@ def question_answer(request):
         if form.is_valid():
             cleaned_data = form.cleaned_data
             qid = cleaned_data['question']
-            user_has_role = has_role(request.user)
+            user_has_role = has_role(request.user, request)
             # only require captcha for users without a role
             if not user_has_role:
                 recaptcha_response = request.POST.get('g-recaptcha-response', '')
@@ -370,7 +371,7 @@ def question_answer(request):
                 # Sending email when an answer is posted and user answering the question has verified role in spoken
                 try:
                     ans_user = User.objects.get(id=answer.uid)
-                    user_has_role = has_role(ans_user)
+                    user_has_role = has_role(ans_user, request)
                     if user_has_role:
                         user = User.objects.get(id=question.uid)
                         subject = 'Question has been answered'
@@ -523,19 +524,22 @@ def filter(request, category=None, tutorial=None, minute_range=None, second_rang
         }
     return render(request, 'website/templates/filter.html', context)
 
-def has_role(user):
-    flag = user.is_authenticated and user.groups.exists()
-    if not flag:
-        flag = Participant.objects.filter(user_id=user.id).exists()
-    return flag
+def has_role(user, request=None):
+    if not (user and user.is_authenticated):
+        return False
+    if user.groups.exists():
+        return True
+    if Participant.objects.filter(user_id=user.id).exists():
+        return True
+    if request is not None and request.session.get(SOCIAL_SSO_VERIFIED_SESSION_KEY):
+        return True
+    return False
 
 @login_required
 def new_question(request):
     context = {}
     if request.method == 'POST':
-        # check if user has a role 
-        # user_has_role = request.user.is_authenticated and request.user.groups.exists()
-        user_has_role = has_role(request.user)
+        user_has_role = has_role(request.user, request)
         
         # only require captcha for users without a role
         if not user_has_role:
@@ -660,7 +664,7 @@ def new_question(request):
         context['second_range'] = _sec
         context['recaptcha_site_key'] = settings.RECAPTCHA_SITE_KEY
         # check if user needs to complete captcha
-        user_has_role = request.user.is_authenticated and request.user.groups.exists()
+        user_has_role = has_role(request.user, request)
         context['require_recaptcha'] = not user_has_role
         context.update(csrf(request))
         return render(request, 'website/templates/new-question.html', context)
@@ -683,7 +687,6 @@ def new_question(request):
                 if match:
                     question_id = match.group(1)
                     try:
-                        from website.models import Question
                         question = Question.objects.get(id=question_id)
                         # Replace hyphens with spaces to match ChoiceField choice values
                         category = question.category.replace('-', ' ')
@@ -704,7 +707,7 @@ def new_question(request):
         context['recaptcha_site_key'] = settings.RECAPTCHA_SITE_KEY
         # check if user needs to complete captcha
         # user_has_role = request.user.is_authenticated and request.user.groups.exists()
-        user_has_role = has_role(request.user)
+        user_has_role = has_role(request.user, request)
         context['require_recaptcha'] = not user_has_role
         context.update(csrf(request))
         return render(request, 'website/templates/new-question.html', context)

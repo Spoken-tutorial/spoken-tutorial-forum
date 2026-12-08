@@ -15,14 +15,17 @@ django.setup()
 from django.contrib.auth import get_user_model  # noqa: E402
 from django.core.cache import cache  # noqa: E402
 from django.db import connections  # noqa: E402
-from django.test import SimpleTestCase, override_settings  # noqa: E402
+from django.test import RequestFactory, SimpleTestCase, override_settings  # noqa: E402
 
 from forums.sso import (  # noqa: E402
     SOCIAL_SSO_ALGORITHM,
     SOCIAL_SSO_AUDIENCE,
     SOCIAL_SSO_ISSUER,
+    SOCIAL_SSO_VERIFIED_SESSION_KEY,
     clean_next_url,
 )
+from website.models import Question  # noqa: E402
+from website.views import has_role  # noqa: E402
 
 TEST_SSO_SECRET = 'test-forums-sso-secret-key-32-bytes'
 
@@ -150,6 +153,48 @@ class SocialSSOTests(SimpleTestCase):
                     'status SMALLINT NOT NULL'
                     ')'
                 )
+            if 'auth_group' not in existing:
+                cursor.execute(
+                    'CREATE TABLE auth_group ('
+                    'id INTEGER PRIMARY KEY, '
+                    'name VARCHAR(100) UNIQUE NOT NULL'
+                    ')'
+                )
+            if 'auth_user_groups' not in existing:
+                cursor.execute(
+                    'CREATE TABLE auth_user_groups ('
+                    'id INTEGER PRIMARY KEY, '
+                    'user_id INTEGER NOT NULL, '
+                    'group_id INTEGER NOT NULL'
+                    ')'
+                )
+            if 'training_participant' not in existing:
+                cursor.execute(
+                    'CREATE TABLE training_participant ('
+                    'id INTEGER PRIMARY KEY, '
+                    'email VARCHAR(255) NULL, '
+                    'user_id INTEGER NOT NULL'
+                    ')'
+                )
+            if 'website_question' not in existing:
+                cursor.execute(
+                    'CREATE TABLE website_question ('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                    'uid INTEGER NOT NULL, '
+                    'category VARCHAR(200) NOT NULL, '
+                    'tutorial VARCHAR(200) NOT NULL, '
+                    'minute_range VARCHAR(10) NOT NULL, '
+                    'second_range VARCHAR(10) NOT NULL, '
+                    'title VARCHAR(200) NOT NULL, '
+                    'body TEXT NOT NULL, '
+                    'date_created DATETIME NOT NULL, '
+                    'date_modified DATETIME NOT NULL, '
+                    'views INTEGER NOT NULL, '
+                    'status INTEGER NOT NULL, '
+                    'last_active DATETIME NULL, '
+                    'last_post_by INTEGER NULL'
+                    ')'
+                )
 
     @classmethod
     def tearDownClass(cls):
@@ -168,6 +213,7 @@ class SocialSSOTests(SimpleTestCase):
         with connections['default'].cursor() as cursor:
             cursor.execute('DELETE FROM django_session')
             cursor.execute('DELETE FROM auth_user')
+            cursor.execute("DELETE FROM website_question WHERE title = 'Question from Social SSO student'")
 
     def test_clean_next_url(self):
         self.assertEqual(clean_next_url(None), '/')
@@ -270,21 +316,35 @@ class SocialSSOTests(SimpleTestCase):
                 ')'
             )
 
-        token = _make_sso_token(email='spoken.jit@example.com', name='Rohan Verma', jti='jit-extra-1')
-        with patch.object(connections['default'].introspection, 'get_table_description', return_value=fake_cols):
-            res = self.client.get('/sso/social-login/?token=' + token)
+        try:
+            token = _make_sso_token(email='spoken.jit@example.com', name='Rohan Verma', jti='jit-extra-1')
+            with patch.object(connections['default'].introspection, 'get_table_description', return_value=fake_cols):
+                res = self.client.get('/sso/social-login/?token=' + token)
 
-        self.assertEqual(res.status_code, 302)
-        created = self.User.objects.get(email='spoken.jit@example.com')
-        self.assertEqual(int(self.client.session['_auth_user_id']), created.id)
+            self.assertEqual(res.status_code, 302)
+            created = self.User.objects.get(email='spoken.jit@example.com')
+            self.assertEqual(int(self.client.session['_auth_user_id']), created.id)
 
-        with connections['default'].cursor() as cursor:
-            cursor.execute(
-                'SELECT first_name, last_name, is_staff, is_superuser FROM auth_user WHERE id = %s',
-                [created.id],
-            )
-            row = cursor.fetchone()
-        self.assertEqual(row, ('Rohan', 'Verma', 0, 0))
+            with connections['default'].cursor() as cursor:
+                cursor.execute(
+                    'SELECT first_name, last_name, is_staff, is_superuser FROM auth_user WHERE id = %s',
+                    [created.id],
+                )
+                row = cursor.fetchone()
+            self.assertEqual(row, ('Rohan', 'Verma', 0, 0))
+        finally:
+            with connections['default'].cursor() as cursor:
+                cursor.execute('DROP TABLE auth_user')
+                cursor.execute(
+                    'CREATE TABLE auth_user ('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                    'password VARCHAR(128) NOT NULL, '
+                    'last_login DATETIME NULL, '
+                    'username VARCHAR(100) UNIQUE NOT NULL, '
+                    'email VARCHAR(100) UNIQUE NOT NULL, '
+                    'is_active BOOLEAN NOT NULL'
+                    ')'
+                )
 
     @override_settings(SOCIAL_BASE_URL='https://social.edupyramids.org')
     def test_back_to_social_link_rendered_in_navbar(self):
@@ -322,6 +382,51 @@ class SocialSSOTests(SimpleTestCase):
         self.client.get('/sso/social-login/?token=' + evil_token)
         search_res2 = self.client.get('/search/')
         self.assertContains(search_res2, 'href="https://social.edupyramids.org/"')
+
+    @override_settings(FORUM_SSO_SECRET=TEST_SSO_SECRET)
+    def test_social_sso_user_passes_has_role_and_posts_without_captcha_or_spam(self):
+        # 1. Non-SSO user with no groups/Participant fails has_role and requires captcha
+        plain_user = self.User.objects.create(
+            username='plain_user',
+            email='plain@example.com',
+            is_active=True,
+        )
+        plain_req = RequestFactory().get('/new-question/')
+        plain_req.session = {}
+        self.assertFalse(has_role(plain_user, plain_req))
+
+        # 2. SSO-authenticated JIT user gets social_sso_verified in session and passes has_role
+        token = _make_sso_token(email='sso.poster@example.com', name='SSO Poster', jti='post-1')
+        sso_res = self.client.get('/sso/social-login/?token=' + token)
+        self.assertEqual(sso_res.status_code, 302)
+        self.assertTrue(self.client.session.get(SOCIAL_SSO_VERIFIED_SESSION_KEY))
+
+        sso_user = self.User.objects.get(email='sso.poster@example.com')
+        sso_req = RequestFactory().get('/new-question/')
+        sso_req.session = self.client.session
+        self.assertTrue(has_role(sso_user, sso_req))
+
+        get_res = self.client.get('/new-question/')
+        self.assertEqual(get_res.status_code, 200)
+        self.assertNotContains(get_res, 'g-recaptcha')
+
+        # 3. Posting a question skips reCAPTCHA and saves with status=1 (visible, not spam=2)
+        from website.forms import NewQuestionForm
+        if NewQuestionForm.category_list:
+            category = NewQuestionForm.category_list[0][0]
+            with patch('website.signals._send_webhook'), \
+                    patch('website.views.EmailMultiAlternatives.send'):
+                post_res = self.client.post('/new-question/', {
+                    'category': category,
+                    'tutorial': 'Select a Tutorial',
+                    'minute_range': '0',
+                    'second_range': '10',
+                    'title': 'Question from Social SSO student',
+                    'body': 'Testing visible post without captcha.',
+                })
+            self.assertEqual(post_res.status_code, 302)
+            created_q = Question.objects.get(uid=sso_user.id, title='Question from Social SSO student')
+            self.assertEqual(created_q.status, 1)
 
 
 if __name__ == '__main__':
