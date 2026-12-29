@@ -2,11 +2,10 @@
 *.swp
 *.pyc
 config.py
-forums/wsgi.py
 forums/local_settings.py
 static/CACHE/*
+staticfiles/
 *.py[cod]
-robots.txt
 # C extensions
 *.so
 
