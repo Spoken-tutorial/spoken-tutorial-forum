@@ -1,4 +1,5 @@
 from django import forms
+from django.core.cache import cache
 
 from spoken_auth.models import TutorialDetails, TutorialResources, FossCategory
 from django.db.models import Q
@@ -9,18 +10,23 @@ minutes = ()
 seconds = ()
 
 
-class NewQuestionForm(forms.Form):
-    category_list = sorted(
-        list(TutorialResources.objects.filter(
+def get_category_choices():
+    """The FOSS categories of the main site, read at most once an hour (not only when the site starts)."""
+    choices = cache.get('new-question:categories')
+    if choices is None:
+        names = TutorialResources.objects.filter(
             Q(status=1) | Q(status=2),
             language__name='English',
             tutorial_detail__foss__show_on_homepage=1
-        ).values_list('tutorial_detail__foss__foss', 'tutorial_detail__foss__foss').distinct()),
-        key=lambda x: x[0].lower() if x[0] else ""
-    )
+        ).values_list('tutorial_detail__foss__foss', flat=True).distinct()
+        choices = [(name, name) for name in sorted(names, key=lambda name: name.lower() if name else "")]
+        cache.set('new-question:categories', choices, 3600)
+    return [('', 'Select a Category')] + choices
 
+
+class NewQuestionForm(forms.Form):
     category = forms.ChoiceField(
-        choices=[('', 'Select a Category'), ] + category_list,
+        choices=get_category_choices,
         widget=forms.Select(attrs={}), required=True, error_messages={'required': 'State field is required.'})
     title = forms.CharField(max_length=200)
     body = forms.CharField(widget=forms.Textarea())

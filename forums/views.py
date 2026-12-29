@@ -1,9 +1,13 @@
+import os
+
+from django.conf import settings
 from django.http import HttpResponseRedirect, HttpResponse
 from django.contrib.auth import login, logout
 from django.shortcuts import render
 from django.template.context_processors import csrf
 
 from forums.forms import UserLoginForm
+from forums.redirects import safe_next_url
 from forums.sso import (
     SOCIAL_RETURN_SESSION_KEY,
     SOCIAL_SSO_VERIFIED_SESSION_KEY,
@@ -22,10 +26,7 @@ def user_login(request):
                 cleaned_data = form.cleaned_data
                 user = cleaned_data.get("user")
                 login(request, user)
-                if 'next' in request.POST:
-                    next_url = request.POST.get('next')
-                    return HttpResponseRedirect(next_url)
-                return HttpResponseRedirect('/')
+                return HttpResponseRedirect(safe_next_url(request, request.POST.get('next')))
         else:
             form = UserLoginForm()
 
@@ -48,38 +49,12 @@ def user_logout(request):
 
 
 def updatepassword(request):
-    context = {}
-    user = request.user
-    context.update(csrf(request))
-    if user.is_authenticated():
-        if request.method == 'POST':
-            new_password = request.POST['new_password']
-            confirm = request.POST['confirm_new_password']
-            if new_password == "" or confirm == "":
-                context['empty'] = True
-                return render(request, "update-password.html", context)
-            if new_password == confirm:
-                user.set_password(new_password)
-                user.save()
-                context['password_updated'] = True
-                logout(request)
-                form = UserLoginForm()
-                context['form'] = form
-                # return render_to_response('website/templates/index.html', context)
-                return HttpResponseRedirect('/')
-            else:
-                context['no_match'] = True
-                return render(request, "forums/templates/update-password.html", context)
-        else:
-            return render(request, "forums/templates/update-password.html", context)
-    else:
-        form = UserLoginForm()
-        context['form'] = form
-        context['for_update_password'] = True
-        return render(request, 'website/templates/index.html', context)
+    """The accounts belong to the main site, passwords are changed there."""
+    return HttpResponseRedirect('https://spoken-tutorial.org/accounts/change-password/')
+
 
 def robots_txt(request):
-    with open('robots.txt', 'r') as f:
+    with open(os.path.join(settings.BASE_DIR, 'robots.txt')) as f:
         content = f.read()
     return HttpResponse(content, content_type="text/plain")
 

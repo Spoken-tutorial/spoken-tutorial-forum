@@ -1,8 +1,6 @@
-# Third Party Stuff
-from builtins import str
-from builtins import range
-from builtins import object
-from django.contrib import messages
+# The links in the table heads offer sorting by two columns at most. Without a limit there are 17 million different
+# addresses for every page of every list, and robots try them all.
+MAX_SORT_COLUMNS = 2
 
 
 class SortableHeader(object):
@@ -18,13 +16,14 @@ class SortableHeader(object):
         self.attribs = attribs
 
 
-def get_field_index(raw_get_data):
+def get_field_index(raw_get_data, columns=range(1, 9)):
+    """'3.-1' becomes [3, -1]. None if there is no sorting, or if it is not understood: then the list keeps its usual order."""
     if raw_get_data:
-        field_index = []
-        tmp_index = raw_get_data.split('.')
-        for index in tmp_index:
-            field_index.append(int(index))
-        if field_index:
+        try:
+            field_index = [int(index) for index in raw_get_data.split('.')]
+        except ValueError:
+            return None
+        if all(abs(index) in columns for index in field_index):
             return field_index
     return None
 
@@ -34,27 +33,11 @@ def get_sorted_list(request, obj, fields_list, raw_get_data):
     sort_order = []
     if field_index:
         for index in field_index:
-            try:
-                fixed_index = index
-                if index < 0:
-                    fixed_index = index * -1
-                field = fields_list[fixed_index]
-                if field.sortable:
-                    if index < 0:
-                        sort_order.append('-' + field.name)
-                    else:
-                        sort_order.append(field.name)
-            except Exception as e:
-                print(e)
-                messages.error(request, 'Invalid ordering key has passed!')
-                return obj
-    if len(sort_order):
-        try:
-            print(sort_order)
-            return obj.order_by(*sort_order)
-        except Exception as e:
-            print(e)
-            messages.error(request, 'Invalid field name passed for sorting!')
+            field = fields_list[abs(index)]
+            if field.sortable:
+                sort_order.append(('-' if index < 0 else '') + field.name)
+    if sort_order:
+        return obj.order_by(*sort_order, 'id')     # id: rows that are equal keep their place from page to page
     return obj
 
 
@@ -82,6 +65,9 @@ def get_ordering(ordering, unsigned_index, signed_index, sign_to_add):
             order_string = '.' + order_string
         order_string = sign_to_add + str(unsigned_index) + order_string
         removable = None
+    order_string = '.'.join(order_string.split('.')[:MAX_SORT_COLUMNS])
+    if removable:
+        removable = '.'.join(removable.split('.')[:MAX_SORT_COLUMNS])
     return order_string, removable
 
 
