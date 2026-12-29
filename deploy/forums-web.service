@@ -1,0 +1,51 @@
+[Unit]
+Description=Spoken Tutorial Forums (forums.spoken-tutorial.org, forums.edupyramids.in)
+Requires=forums-web.socket
+After=forums-web.socket network-online.target mariadb.service memcached.service
+Wants=network-online.target
+# /etc/fstab mounts the big disk with "nofail": without this line the start of the server does not wait for it
+RequiresMountsFor=/websites_dir/st_forums3
+
+[Service]
+Type=notify
+User=forumsweb
+Group=forumsweb
+# to read the videos of the main site (only their length)
+SupplementaryGroups=apache
+Environment=PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+ExecStart=/websites_dir/st_forums3/env-django52/bin/uwsgi --ini /websites_dir/st_forums3/forum52/deploy/uwsgi.ini
+KillMode=mixed
+TimeoutStartSec=90
+TimeoutStopSec=45
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+MemoryMax=4G
+
+# The program may only read its own folder, its libraries and the videos, and write nowhere except its private /tmp.
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+TemporaryFileSystem=/websites_dir:ro
+BindReadOnlyPaths=/websites_dir/st_forums3/forum52 /websites_dir/st_forums3/env-django52
+BindReadOnlyPaths=-/websites_dir/django_spoken/spoken-website/media/videos
+
+[Install]
+WantedBy=multi-user.target
