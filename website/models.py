@@ -1,5 +1,7 @@
 from django.db import models
 from django.contrib.auth import get_user_model
+from django.urls import NoReverseMatch, reverse
+from django.utils.functional import cached_property
 
 User = get_user_model()
 
@@ -37,6 +39,22 @@ class Question(models.Model):
         username = user.username if user else "Unknown User"
         self.cached_last_post_user = username
         return username
+
+    @cached_property
+    def filter_urls(self):
+        """
+        Addresses of the lists with the same category, tutorial, minute and second. An old question has no minute: its links
+        lead to the list of the tutorial (before, one such question made the whole page fail).
+        """
+        parts = [self.category, self.tutorial, self.minute_range, self.second_range]
+        urls, url = {}, reverse('website:questions')
+        for number, name in enumerate(('category', 'tutorial', 'minute', 'second'), 1):
+            try:
+                url = reverse('website:filter', args=parts[:number])
+            except NoReverseMatch:
+                pass
+            urls[name] = url
+        return urls
 
     class Meta:
         get_latest_by = "date_created"
