@@ -1,28 +1,18 @@
-from django.conf.urls import  include, url
+from django.contrib import admin
+from django.urls import include, path, re_path
+
 from forums import views
-from migrate_spoken.views import chenage_drupal_userid_spoken
-# Uncomment the next two lines to enable the admin:
-# from django.contrib import admin
-# admin.autodiscover()
 
 urlpatterns = [
-    # Examples:
-    # url(r'^$', 'forums.views.home', name='home'),
-    # url(r'^forums/', include('forums.foo.urls')),
-    url(r'^', include('website.urls', namespace='website')),
+    re_path(r'^', include('website.urls', namespace='website')),
 
-    # Uncomment the admin/doc line below to enable admin documentation:
-    # url(r'^admin/doc/', include('django.contrib.admindocs.urls')),
-
-    # Uncomment the next line to enable the admin:
-    # url(r'^admin/', include(admin.site.urls)),
+    path('admin/', admin.site.urls),
 
     # User account urls
-    url(r'^accounts/login/', views.user_login, name='user_login'),
-    url(r'^accounts/logout/', views.user_logout, name='user_logout'),
-    url(r'^sso/social-login/$', views.social_sso_login, name='social_sso_login'),
-    url(r'^migrate', chenage_drupal_userid_spoken, name='chenage_drupal_userid_spoken'),
-    url(r'^accounts/update-password/$', views.updatepassword, name='updatepassword'),
+    re_path(r'^accounts/login/', views.user_login, name='user_login'),
+    re_path(r'^accounts/logout/', views.user_logout, name='user_logout'),
+    re_path(r'^sso/social-login/$', views.social_sso_login, name='social_sso_login'),
+    re_path(r'^accounts/update-password/$', views.updatepassword, name='updatepassword'),
 
-    url(r'^robots\.txt', views.robots_txt, name='robots-txt'),
+    re_path(r'^robots\.txt', views.robots_txt, name='robots-txt'),
 ]

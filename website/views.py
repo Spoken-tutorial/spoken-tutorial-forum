@@ -1,16 +1,20 @@
 import json
+import logging
+
 import requests
 
 from django.http import HttpResponse, HttpResponseRedirect, HttpResponseForbidden
-from django.shortcuts import render, get_object_or_404, redirect
+from django.shortcuts import render, get_object_or_404
 from django.template.context_processors import csrf
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
-from django.db.models import Q, OuterRef, Subquery, Max, Count
+from django.db.models import Q, OuterRef, Prefetch, Subquery, Max, Count
+from django.views.decorators.http import require_POST
 from django.core.mail import EmailMultiAlternatives
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.contrib.auth import get_user_model
 from forums.sso import SOCIAL_SSO_VERIFIED_SESSION_KEY
+from forums.redirects import safe_next_url
 from django.core.cache import cache
 
 from website.models import Question, Answer, Notification, AnswerComment
@@ -21,13 +25,31 @@ from django.conf  import settings
 from website.templatetags.permission_tags import can_edit, can_hide_delete
 from spoken_auth.models import FossCategory, Participant
 from .sortable import SortableHeader, get_sorted_list, get_field_index
-from forums.views import user_logout
+from website.middleware import remember_verified
+from website.view_counter import count_view
 from website.permissions import is_administrator, is_forumsadmin
+from website.question_limit import MESSAGE as QUESTION_LIMIT_MESSAGE, limit_reached
 
-from forums.settings import RECAPTCHA_SECRET_KEY_v3
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 HOME_CACHE_TIMEOUT = 3600
+
+
+def attach_usernames(*lists):
+    """Reads the usernames for all given questions, answers and comments with one query, not one for every row."""
+    rows = [row for rows in lists for row in rows]
+    names = dict(User.objects.filter(id__in={row.uid for row in rows}).values_list('id', 'username'))
+    for row in rows:
+        row.cached_user = names.get(row.uid, '')
+
+
+def get_answers(question):
+    """The answers and comments of a question in the order they were written, with the names of all writers."""
+    comments = AnswerComment.objects.order_by('id')
+    answers = question.answer_set.order_by('id').prefetch_related(Prefetch('answercomment_set', queryset=comments))
+    attach_usernames([question], answers, *[answer.answercomment_set.all() for answer in answers])
+    return answers
 
 
 def _get_home_categories():
@@ -130,7 +152,7 @@ def _get_home_category_question_map(categories, slider_questions):
 
 
 def home(request):
-    base_queryset = Question.objects.annotate(answer_count=Count('answer'))
+    base_queryset = Question.objects.defer('body').annotate(answer_count=Count('answer'))
 
     questions_full = _get_home_questions(base_queryset)
     active_questions_full = _get_home_active_questions(base_queryset)
@@ -168,10 +190,13 @@ def home(request):
 
     users = {u.id: u.username for u in User.objects.filter(id__in=uids)}
 
+    # The lists come from the cache: read the numbers of views, which change all the time, anew
+    views = dict(Question.objects.filter(id__in={q.id for q in all_questions}).values_list('id', 'views'))
 
     # Attach usernames to question objects so templates don't trigger queries
 
     for q in all_questions:
+        q.views = views.get(q.id, q.views)
         q.cached_user = users.get(q.uid, "Unknown User")
         q.cached_last_post_user = users.get(q.last_post_by, "Unknown User") if q.last_post_by else "Unknown User"
 
@@ -190,7 +215,7 @@ def home(request):
 
 
 def questions(request):
-    questions = Question.objects.filter(status=1).order_by('category', 'tutorial')
+    questions = Question.objects.defer('body').filter(status=1).order_by('category', 'tutorial', 'id')
     questions = questions.annotate(total_answers=Count('answer'))
 
     raw_get_data = request.GET.get('o', None)
@@ -217,6 +242,7 @@ def questions(request):
         questions = paginator.page(1)
     except EmptyPage:
         questions = paginator.page(paginator.num_pages)
+    attach_usernames(questions)
     context = {
         'questions': questions,
         'header': header,
@@ -226,7 +252,7 @@ def questions(request):
 
 
 def hidden_questions(request):
-    questions = Question.objects.filter(status=0).order_by('date_created').reverse()
+    questions = Question.objects.defer('body').filter(status=0).order_by('date_created').reverse()
     paginator = Paginator(questions, 20)
     page = request.GET.get('page')
 
@@ -236,6 +262,7 @@ def hidden_questions(request):
         questions = paginator.page(1)
     except EmptyPage:
         questions = paginator.page(paginator.num_pages)
+    attach_usernames(questions)
     context = {
         'questions': questions
     }
@@ -246,9 +273,9 @@ def get_question(request, question_id=None, pretty_url=None):
     question = get_object_or_404(Question, id=question_id)
     pretty_title = prettify(question.title)
     category = FossCategory.objects.all().order_by('foss')
-    if pretty_url != pretty_title:
+    if (pretty_url or '') != pretty_title:
         return HttpResponseRedirect('/question/' + question_id + '/' + pretty_title)
-    answers = question.answer_set.all()
+    answers = get_answers(question)
     form = AnswerQuesitionForm()
     if question.status in (0,2):
         label = "Show"
@@ -268,8 +295,7 @@ def get_question(request, question_id=None, pretty_url=None):
     context.update(csrf(request))
     
     # updating views count
-    question.views += 1
-    question.save()
+    count_view(question.id)
     return render(request, 'website/templates/get-question.html', context)
 
 
@@ -288,7 +314,7 @@ def question_answer(request):
                 if not recaptcha_response:
                     messages.error(request, "Please complete the reCAPTCHA verification.")
                     question = get_object_or_404(Question, id=qid)
-                    answers = question.answer_set.all()
+                    answers = get_answers(question)
                     if question.status in (0,2):
                         label = "Show"
                     else:
@@ -304,7 +330,7 @@ def question_answer(request):
                     context.update(csrf(request))
                     return render(request, 'website/templates/get-question.html', context)
                 # verify with google
-                recaptcha_verification_url = "https://www.google.com/recaptcha/api/siteverify"
+                recaptcha_verification_url = settings.RECAPTCHA_VERIFY_URL
                 recaptcha_data = {
                     'secret': settings.RECAPTCHA_SECRET_KEY,
                     'response': recaptcha_response
@@ -316,7 +342,7 @@ def question_answer(request):
                 except requests.RequestException as e:
                     messages.error(request, "Error verifying reCAPTCHA. Please try again.")
                     question = get_object_or_404(Question, id=qid)
-                    answers = question.answer_set.all()
+                    answers = get_answers(question)
                     if question.status in (0,2):
                         label = "Show"
                     else:
@@ -335,7 +361,7 @@ def question_answer(request):
                 if not recaptcha_json.get('success', False):
                     messages.error(request, "reCAPTCHA verification failed. Please try again.")
                     question = get_object_or_404(Question, id=qid)
-                    answers = question.answer_set.all()
+                    answers = get_answers(question)
                     if question.status in (0,2):
                         label = "Show"
                     else:
@@ -404,6 +430,8 @@ def question_answer(request):
 
 @login_required
 def answer_comment(request):
+    if request.method != 'POST':
+        return HttpResponseRedirect('/')
     if request.method == 'POST':
         answer_id = request.POST['answer_id']
         body = request.POST['body']
@@ -424,7 +452,7 @@ def answer_comment(request):
             notification.cid = comment.id
             notification.save()
 
-            user = User.objects.get(id=answer.uid)
+            user = User.objects.filter(id=answer.uid).first()
             subject = 'Comment for your answer'
             message = """
                 Dear {0}<br><br>
@@ -433,16 +461,17 @@ def answer_comment(request):
                 Regards,<br>
                 Spoken Tutorial Forums
             """.format(
-                user.username,
+                user.username if user else '',
                 "http://forums.spoken-tutorial.org/question/" + str(answer.question.id) + "#answer" + str(answer.id)
             )
-            forums_mail(user.email, subject, message)
+            if user:
+                forums_mail(user.email, subject, message)
 
         # notifying other users in the comment thread
         uids = answer.answercomment_set.filter(answer=answer).values_list('uid', flat=True)
         # getting distinct uids
         uids = set(uids)
-        uids.remove(request.user.id)
+        uids.discard(request.user.id)
         for uid in uids:
             notification = Notification()
             notification.uid = uid
@@ -452,7 +481,9 @@ def answer_comment(request):
             notification.cid = comment.id
             notification.save()
 
-            user = User.objects.get(id=uid)
+            user = User.objects.filter(id=uid).first()
+            if not user:
+                continue
             subject = 'Comment has a reply'
             message = """
                 Dear {0}<br><br>
@@ -487,12 +518,9 @@ def filter(request, category=None, tutorial=None, minute_range=None, second_rang
         questions = Question.objects.filter(category=category).filter(
             tutorial=tutorial).filter(minute_range=minute_range, status=1)
 
-    if 'qid' in request.GET:
-        context['qid'] = int(request.GET['qid'])
-
     #context['questions'] = questions.order_by('category', 'tutorial', 'minute_range', 'second_range')
-    questions = questions.annotate(total_answers=Count('answer'))
-    questions = questions.order_by('-date_created', 'category', 'tutorial')
+    questions = questions.defer('body').annotate(total_answers=Count('answer'))
+    questions = questions.order_by('-date_created', 'category', 'tutorial', 'id')
     raw_get_data = request.GET.get('o', None)
 
     header = {
@@ -517,6 +545,7 @@ def filter(request, category=None, tutorial=None, minute_range=None, second_rang
         questions = paginator.page(1)
     except EmptyPage:
         questions = paginator.page(paginator.num_pages)
+    attach_usernames(questions)
     context = {
         'questions': questions,
         'header': header,
@@ -535,11 +564,34 @@ def has_role(user, request=None):
         return True
     return False
 
+def show_question_form_again(request, user_has_role):
+    """The page of a new question with everything that was typed in."""
+    category = request.POST.get('category')
+    tutorial = request.POST.get('tutorial')
+    minute_range = request.POST.get('minute_range') or None
+    second_range = request.POST.get('second_range') or None
+    context = {
+        'form': NewQuestionForm(request.POST, category=category, tutorial=tutorial,
+                                minute_range=minute_range, second_range=second_range),
+        'category': category,
+        'tutorial': tutorial,
+        'minute_range': minute_range,
+        'second_range': second_range,
+        'recaptcha_site_key': settings.RECAPTCHA_SITE_KEY,
+        'require_recaptcha': not user_has_role,
+    }
+    context.update(csrf(request))
+    return render(request, 'website/templates/new-question.html', context)
+
+
 @login_required
 def new_question(request):
     context = {}
     if request.method == 'POST':
         user_has_role = has_role(request.user, request)
+        if limit_reached(request.user):
+            messages.error(request, QUESTION_LIMIT_MESSAGE)
+            return show_question_form_again(request, user_has_role)
         
         # only require captcha for users without a role
         if not user_has_role:
@@ -565,7 +617,7 @@ def new_question(request):
                 return render(request, 'website/templates/new-question.html', context)
             
             # verify with google
-            recaptcha_verification_url = "https://www.google.com/recaptcha/api/siteverify"
+            recaptcha_verification_url = settings.RECAPTCHA_VERIFY_URL
             recaptcha_data = {
                 'secret': settings.RECAPTCHA_SECRET_KEY,
                 'response': recaptcha_response
@@ -628,49 +680,16 @@ def new_question(request):
                 question.status = 2 # mark as spam by default for non verified users
 
             question.save()
-            #send update mail only for verified users, to avoid spam mail
-            if user_has_role:
-                subject = 'New Forum Question'
-                message = f"""
-                    The following new question has been posted in the Spoken Tutorial Forum: <br>
-                    Title: <b>{question.title}</b><br>
-                    Category: <b>{question.category}</b><br>
-                    Tutorial: <b>{question.tutorial}</b><br>
-                    Link: <a href="http://forums.spoken-tutorial.org/question/{question.id}">
-                        http://forums.spoken-tutorial.org/question/{question.id}
-                    </a><br>
-                    Question: <b>{question.body}</b><br>
-                """
-                email = EmailMultiAlternatives(
-                    subject, '', 'forums',
-                    ['team@spoken-tutorial.org', 'team@fossee.in'],
-                    headers={"Content-type": "text/html;charset=iso-8859-1"}
-                )
-                email.attach_alternative(message, "text/html")
-                email.send(fail_silently=True)
+            # The team gets one mail an hour with all new questions: manage.py mail_new_questions
             return HttpResponseRedirect('/')
 
         # If form not valid -> re-render with errors
-        _cat = request.POST.get('category')
-        _tut = request.POST.get('tutorial')
-        _min = request.POST.get('minute_range') or None
-        _sec = request.POST.get('second_range') or None
-        form = NewQuestionForm(request.POST, category=_cat, tutorial=_tut,
-                               minute_range=_min, second_range=_sec)
-        context['form'] = form
-        context['category'] = _cat
-        context['tutorial'] = _tut
-        context['minute_range'] = _min
-        context['second_range'] = _sec
-        context['recaptcha_site_key'] = settings.RECAPTCHA_SITE_KEY
-        # check if user needs to complete captcha
-        user_has_role = has_role(request.user, request)
-        context['require_recaptcha'] = not user_has_role
-        context.update(csrf(request))
-        return render(request, 'website/templates/new-question.html', context)
+        return show_question_form_again(request, user_has_role)
 
     else:
         # GET request -> render empty form
+        if limit_reached(request.user):
+            messages.error(request, QUESTION_LIMIT_MESSAGE)     # before somebody types a long text
         category = request.GET.get('category', None)
         tutorial = request.GET.get('tutorial', None)
         minute_range = request.GET.get('minute_range', None)
@@ -687,6 +706,7 @@ def new_question(request):
                 if match:
                     question_id = match.group(1)
                     try:
+                        #from website.models import Question
                         question = Question.objects.get(id=question_id)
                         # Replace hyphens with spaces to match ChoiceField choice values
                         category = question.category.replace('-', ' ')
@@ -717,9 +737,8 @@ def new_question(request):
 
 @login_required
 def user_questions(request, user_id):
-    marker = 0
-    if 'marker' in request.GET:
-        marker = int(request.GET['marker'])
+    marker = request.GET.get('marker', '')
+    marker = int(marker) if marker.isdecimal() else 0
 
     if str(user_id) == str(request.user.id):
         total = Question.objects.filter(uid=user_id).count()
@@ -737,9 +756,8 @@ def user_questions(request, user_id):
 
 @login_required
 def user_answers(request, user_id):
-    marker = 0
-    if 'marker' in request.GET:
-        marker = int(request.GET['marker'])
+    marker = request.GET.get('marker', '')
+    marker = int(marker) if marker.isdecimal() else 0
 
     if str(user_id) == str(request.user.id):
         total = Answer.objects.filter(uid=user_id).count()
@@ -757,7 +775,18 @@ def user_answers(request, user_id):
 @login_required
 def user_notifications(request, user_id):
     if str(user_id) == str(request.user.id):
-        notifications = Notification.objects.filter(uid=user_id).order_by('date_created').reverse()
+        notifications = list(Notification.objects.filter(uid=user_id).order_by('-date_created'))
+
+        # Read the questions, answers and posters in bulk
+        questions = Question.objects.defer('body').in_bulk({n.qid for n in notifications if n.qid})
+        answers = Answer.objects.defer('body').in_bulk({n.aid for n in notifications if n.aid})
+        users = dict(User.objects.filter(id__in={n.pid for n in notifications if n.pid}).values_list('id', 'username'))
+
+        for n in notifications:
+            n.cached_question = questions.get(n.qid)
+            n.cached_answer = answers.get(n.aid)
+            n.cached_poster = users.get(n.pid, "Unknown User")
+
         context = {
             'notifications': notifications
         }
@@ -790,6 +819,7 @@ def ajax_category(request):
     return render(request, 'website/templates/ajax_categories.html', context)
 
 
+@require_POST
 def ajax_tutorials(request):
     if request.method == 'POST':
         category = request.POST.get('category')
@@ -801,18 +831,13 @@ def ajax_tutorials(request):
         return render(request, 'website/templates/ajax-tutorials.html', context)
 
 
+@require_POST
 def ajax_duration(request):
     if request.method == 'POST':
         category = request.POST['category']
         tutorial = request.POST['tutorial']
-        video_detail = TutorialDetails.objects.using('spoken').get(
-            Q(foss__foss=category),
-            Q(tutorial=tutorial)
-        )
-        video_resource = TutorialResources.objects.using('spoken').get(
-            Q(tutorial_detail_id=video_detail.id),
-            Q(language__name='English')
-        )
+        video_detail = get_object_or_404(TutorialDetails, foss__foss=category, tutorial=tutorial)
+        video_resource = get_object_or_404(TutorialResources, tutorial_detail_id=video_detail.id, language__name='English')
         video_path = '{0}/{1}/{2}/{3}'.format(
             settings.VIDEO_PATH,
             str(video_detail.foss_id),
@@ -820,15 +845,12 @@ def ajax_duration(request):
             video_resource.video
         )
 
-        video_info = get_video_info(video_path)
-
-        # convert minutes to 1 if less than 0
-        # convert seconds to nearest upper 10th number eg(23->30)
-        minutes = video_info['minutes']
-        seconds = video_info['seconds']
-        if minutes < 0:
-            minutes = 1
-        seconds = int(seconds - (seconds % 10 - 10))
+        try:
+            minutes = get_video_info(video_path)['minutes']
+        except Exception as e:
+            # Without the video people can still choose any minute.
+            logger.warning('No length for the video of tutorial %s: %s', video_detail.id, e)
+            minutes = 59
         seconds = 60
         context = {
             'minutes': minutes,
@@ -915,6 +937,7 @@ def ajax_answer_comment_update(request):
     return HttpResponseForbidden("Not Authorised")
 
 
+@require_POST
 def ajax_similar_questions(request):
     if request.method == 'POST':
         category = request.POST['category'].replace(' ','-')
@@ -924,7 +947,7 @@ def ajax_similar_questions(request):
         # Increase the threshold as the Forums questions increase
         THRESHOLD = 0.3
         top_ques = []
-        questions = Question.objects.filter(category=category,tutorial=tutorial)
+        questions = Question.objects.defer('body').filter(category=category, tutorial=tutorial).order_by('id')
         for question in questions:
              question.similarity= get_similar_questions(user_title,question.title)
              if question.similarity >= THRESHOLD:
@@ -957,7 +980,7 @@ def ajax_delete_question(request):
         if can_edit(user=request.user, obj=question) or can_hide_delete(user=request.user, obj=question):
             question.delete()
             result = True
-    return HttpResponse(json.dumps(result), mimetype='application/json')
+    return HttpResponse(json.dumps(result), content_type='application/json')
 
 
 @login_required
@@ -972,67 +995,60 @@ def ajax_hide_question(request):
                 question.status = 1
             question.save()
             result = True
-    # return HttpResponse(json.dumps(result), mimetype='application/json')
     return HttpResponse(json.dumps(result))
 
 
+@require_POST
 def ajax_keyword_search(request):
     if request.method == "POST":
         key = request.POST['key']
-        questions = Question.objects.filter(
+        questions = Question.objects.defer('body').filter(
             Q(title__icontains=key) | Q(category__icontains=key) |
             Q(tutorial__icontains=key) | Q(body__icontains=key), status=1
             ).order_by('-date_created')
         paginator = Paginator(questions, 20)
         page = request.POST.get('page')
-        if page:
-            page = int(request.POST.get('page'))
-            questions = paginator.page(page)
         try:
             questions = paginator.page(page)
         except PageNotAnInteger:
             questions = paginator.page(1)
         except EmptyPage:
             questions = paginator.page(paginator.num_pages)
+        attach_usernames(questions)
         context = {
             'questions': questions
         }
         return render(request, 'website/templates/ajax-keyword-search.html', context)
 
 
+@require_POST
 def ajax_time_search(request):
     if request.method == "POST":
         category = request.POST.get('category')
         tutorial = request.POST.get('tutorial')
         minute_range = request.POST.get('minute_range')
         second_range = request.POST.get('second_range')
-        questions = None
+        questions = Question.objects.none()
         if category:
-            questions = Question.objects.filter(category=category.replace(' ', '-'), status=1)
+            questions = Question.objects.defer('body').filter(category=category.replace(' ', '-'), status=1)
         if tutorial:
             questions = questions.filter(tutorial=tutorial.replace(' ', '-'))
         if minute_range:
-            questions = questions.filter(category=category.replace(
-                ' ', '-'), tutorial=tutorial.replace(' ', '-'), minute_range=minute_range)
+            questions = questions.filter(minute_range=minute_range)
         if second_range:
-            questions = questions.filter(category=category.replace(
-                ' ', '-'), tutorial=tutorial.replace(' ', '-'), second_range=second_range)
+            questions = questions.filter(second_range=second_range)
+        attach_usernames(questions)
         context = {
             'questions': questions
         }
         return render(request, 'website/templates/ajax-time-search.html', context)
 
 
-def ajax_vote(request):
-    # for future use
-    pass
-
-
 def forums_mail(to='', subject='', message=''):
     # Start of email send
     email = EmailMultiAlternatives(
         subject, '', 'forums',
-        to.split(','),
+        [address.strip() for address in to.split(',')],
         headers={"Content-type": "text/html;charset=iso-8859-1"}
     )
     email.attach_alternative(message, "text/html")
@@ -1043,27 +1059,26 @@ def forums_mail(to='', subject='', message=''):
 
 
 def unanswered_notification(request):
-    questions = Question.objects.filter(status=1)
+    questions = Question.objects.defer('body').filter(status=1, answer__isnull=True).order_by('id')
     total_count = 0
     message = """
         The following questions are left unanswered.
         Please take a look at them. <br><br>
     """
     for question in questions:
-        if not question.answer_set.count():
-            total_count += 1
-            message += """
+        total_count += 1
+        message += """
                 #{0}<br>
                 Title: <b>{1}</b><br>
                 Category: <b>{2}</b><br>
                 Link: <b>{3}</b><br>
                 <hr>
             """.format(
-                total_count,
-                question.title,
-                question.category,
-                'http://forums.spoken-tutorial.org/question/' + str(question.id)
-            )
+            total_count,
+            question.title,
+            question.category,
+            'http://forums.spoken-tutorial.org/question/' + str(question.id)
+        )
     to = "team@spoken-tutorial.org, team@fossee.in"
     subject = "Unanswered questions in the forums."
     if total_count:
@@ -1082,9 +1097,8 @@ def verify_filter_access(request):
         return HttpResponseForbidden("Missing captcha token")
 
     try:
-        data = {'secret': RECAPTCHA_SECRET_KEY_v3, 'response': token}
-        resp = requests.post('https://www.google.com/recaptcha/api/siteverify',
-                             data, timeout=5)
+        data = {'secret': settings.RECAPTCHA_V3_SECRET_KEY, 'response': token}
+        resp = requests.post(settings.RECAPTCHA_VERIFY_URL, data, timeout=5)
         result = resp.json()
     except Exception:
         return HttpResponseForbidden("Captcha verification service unavailable")
@@ -1102,7 +1116,5 @@ def verify_filter_access(request):
     if score < 0.5:
         return HttpResponseForbidden("Request looks suspicious")
 
-    request.session["filter_verified"] = True
-    # optionally, set filter_verified_at timestamp session for seperate filter_verify expiiry
-
-    return redirect(next_url)
+    # kept in a signed cookie, not in a session: robots made a million sessions a day that way
+    return remember_verified(HttpResponseRedirect(safe_next_url(request, next_url)))

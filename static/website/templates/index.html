@@ -128,7 +128,7 @@ $("#activelistTable").tablesorter({
                         <span href="#" class="category" data-toggle="tooltip" data-placement="top" title="{{ question.category}}">
                             {{ question.category|truncatechars:12 }} 
                         </span>
-                        <a class="pull-right" href="{% url 'website:filter' question.category %}?qid={{ question.id }}">
+                        <a class="pull-right" href="{{ question.filter_urls.category }}?qid={{ question.id }}">
                             <span class="glyphicon glyphicon-search"></span>
                         </a>
                     </td>
@@ -137,14 +137,14 @@ $("#activelistTable").tablesorter({
                         <span class="tutorial" data-toggle="tooltip" data-placement="top" title="{{ question.tutorial}}">
                             {{ question.tutorial|truncatechars:12 }}
                         </span>
-                        <a class="pull-right" href="{% url 'website:filter' question.category question.tutorial %}?qid={{ question.id }}">
+                        <a class="pull-right" href="{{ question.filter_urls.tutorial }}?qid={{ question.id }}">
                             <span class="glyphicon glyphicon-search"></span>
                         </a>
                     </td>
                     
                     <td>
                         <span>
-                            <a href="{% url 'website:filter' question.category question.tutorial question.minute_range %}?qid={{ question.id }}">
+                            <a href="{{ question.filter_urls.minute }}?qid={{ question.id }}">
                                 {{ question.minute_range }}
                             </a>
                         </span>
@@ -152,7 +152,7 @@ $("#activelistTable").tablesorter({
                     
                     <td>        
                         <span>
-                            <a href="{% url 'website:filter' question.category question.tutorial question.minute_range question.second_range%}?qid={{ question.id }}">
+                            <a href="{{ question.filter_urls.second }}?qid={{ question.id }}">
                                 {{ question.second_range }}
                             </a>
                         </span>
@@ -238,7 +238,7 @@ $("#activelistTable").tablesorter({
                                 <span href="#" class="category" data-toggle="tooltip" data-placement="top" title="{{ question.category}}">
                                     {{ question.category|truncatechars:12 }} 
                                 </span>
-                                <a class="pull-right" href="{% url 'website:filter' question.category %}?qid={{ question.id }}">
+                                <a class="pull-right" href="{{ question.filter_urls.category }}?qid={{ question.id }}">
                                     <span class="glyphicon glyphicon-search"></span>
                                 </a>
                             </td>
@@ -247,14 +247,14 @@ $("#activelistTable").tablesorter({
                                 <span class="tutorial" data-toggle="tooltip" data-placement="top" title="{{ question.tutorial}}">
                                     {{ question.tutorial|truncatechars:12 }}
                                 </span>
-                                <a class="pull-right" href="{% url 'website:filter' question.category question.tutorial %}?qid={{ question.id }}">
+                                <a class="pull-right" href="{{ question.filter_urls.tutorial }}?qid={{ question.id }}">
                                     <span class="glyphicon glyphicon-search"></span>
                                 </a>
                             </td>
                             
                             <td>
                                 <span>
-                                    <a href="{% url 'website:filter' question.category question.tutorial question.minute_range %}?qid={{ question.id }}">
+                                    <a href="{{ question.filter_urls.minute }}?qid={{ question.id }}">
                                         {{ question.minute_range }}
                                     </a>
                                 </span>
@@ -262,7 +262,7 @@ $("#activelistTable").tablesorter({
                             
                             <td>        
                                 <span>
-                                    <a href="{% url 'website:filter' question.category question.tutorial question.minute_range question.second_range%}?qid={{ question.id }}">
+                                    <a href="{{ question.filter_urls.second }}?qid={{ question.id }}">
                                         {{ question.second_range }}
                                     </a>
                                 </span>
@@ -361,7 +361,7 @@ $("#activelistTable").tablesorter({
                                 <span href="#" class="category" data-toggle="tooltip" data-placement="top" title="{{ question.category}}">
                                     {{ question.category|truncatechars:12 }} 
                                 </span>
-                                <a class="pull-right" href="{% url 'website:filter' question.category %}?qid={{ question.id }}">
+                                <a class="pull-right" href="{{ question.filter_urls.category }}?qid={{ question.id }}">
                                     <span class="glyphicon glyphicon-search"></span>
                                 </a>
                             </td>
@@ -370,14 +370,14 @@ $("#activelistTable").tablesorter({
                                 <span class="tutorial" data-toggle="tooltip" data-placement="top" title="{{ question.tutorial}}">
                                     {{ question.tutorial|truncatechars:12 }}
                                 </span>
-                                <a class="pull-right" href="{% url 'website:filter' question.category question.tutorial %}?qid={{ question.id }}">
+                                <a class="pull-right" href="{{ question.filter_urls.tutorial }}?qid={{ question.id }}">
                                     <span class="glyphicon glyphicon-search"></span>
                                 </a>
                             </td>
                             
                             <td>
                                 <span>
-                                    <a href="{% url 'website:filter' question.category question.tutorial question.minute_range %}?qid={{ question.id }}">
+                                    <a href="{{ question.filter_urls.minute }}?qid={{ question.id }}">
                                         {{ question.minute_range }}
                                     </a>
                                 </span>
@@ -385,7 +385,7 @@ $("#activelistTable").tablesorter({
                             
                             <td>        
                                 <span>
-                                    <a href="{% url 'website:filter' question.category question.tutorial question.minute_range question.second_range%}?qid={{ question.id }}">
+                                    <a href="{{ question.filter_urls.second }}?qid={{ question.id }}">
                                         {{ question.second_range }}
                                     </a>
                                 </span>

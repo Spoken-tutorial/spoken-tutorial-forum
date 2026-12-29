@@ -1,8 +1,10 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,8 +15,10 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'forums.settings')
 django.setup()
 
 from django.contrib.auth import get_user_model  # noqa: E402
+from django.core import mail  # noqa: E402
 from django.core.cache import cache  # noqa: E402
-from django.db import connections  # noqa: E402
+from django.core.management import call_command  # noqa: E402
+from django.db import OperationalError, connections  # noqa: E402
 from django.test import RequestFactory, SimpleTestCase, override_settings  # noqa: E402
 
 from forums.sso import (  # noqa: E402
@@ -24,7 +28,9 @@ from forums.sso import (  # noqa: E402
     SOCIAL_SSO_VERIFIED_SESSION_KEY,
     clean_next_url,
 )
+from website import view_counter  # noqa: E402
 from website.models import Question  # noqa: E402
+from website.question_limit import limit_reached  # noqa: E402
 from website.views import has_role  # noqa: E402
 
 TEST_SSO_SECRET = 'test-forums-sso-secret-key-32-bytes'
@@ -195,6 +201,14 @@ class SocialSSOTests(SimpleTestCase):
                     'last_post_by INTEGER NULL'
                     ')'
                 )
+
+        # all other tables, so that the tests also run without a db.sqlite3 of the developer
+        with conn.schema_editor() as editor:
+            existing = set(conn.introspection.table_names())
+            for model in django.apps.apps.get_models(include_auto_created=True):
+                if model._meta.db_table not in existing:
+                    editor.create_model(model)
+                    existing.add(model._meta.db_table)
 
     @classmethod
     def tearDownClass(cls):
@@ -411,9 +425,10 @@ class SocialSSOTests(SimpleTestCase):
         self.assertNotContains(get_res, 'g-recaptcha')
 
         # 3. Posting a question skips reCAPTCHA and saves with status=1 (visible, not spam=2)
-        from website.forms import NewQuestionForm
-        if NewQuestionForm.category_list:
-            category = NewQuestionForm.category_list[0][0]
+        from website.forms import get_category_choices
+        categories = [value for value, label in get_category_choices() if value]
+        if categories:
+            category = categories[0]
             with patch('website.signals._send_webhook'), \
                     patch('website.views.EmailMultiAlternatives.send'):
                 post_res = self.client.post('/new-question/', {
@@ -428,6 +443,116 @@ class SocialSSOTests(SimpleTestCase):
             created_q = Question.objects.get(uid=sso_user.id, title='Question from Social SSO student')
             self.assertEqual(created_q.status, 1)
 
+    def _questions(self, user, number, **values):
+        ids = []
+        for i in range(number):
+            fields = dict(uid=user.id, category='HTML', tutorial='Lists', title='Q%d' % i, body='<p>What &lt;ul&gt; is</p>')
+            fields.update(values)
+            ids.append(Question.objects.create(**fields).id)
+        return Question.objects.filter(id__in=ids)
+
+    def test_ten_questions_a_day_for_students(self):
+        user = self.User.objects.create(username='class_member', email='class@example.com', is_active=True)
+        self.assertFalse(limit_reached(user))
+        self._questions(user, 12).update(date_created=datetime.now(timezone.utc) - timedelta(days=1))
+        self._questions(user, 9)
+        self.assertFalse(limit_reached(user))       # yesterday does not count
+        self._questions(user, 1, status=2)
+        self.assertTrue(limit_reached(user))        # questions held back do count
+
+        other = self.User.objects.create(username='other_member', email='other@example.com', is_active=True)
+        self.assertFalse(limit_reached(other))
+
+        memberships = user.groups.through.objects
+        for number, role in enumerate(('Student', 'Invigilator'), 9001):
+            user.groups.model.objects.create(id=number, name=role)
+        memberships.create(id=9001, user=user, group_id=9001)
+        self.assertTrue(limit_reached(user))
+        memberships.create(id=9002, user=user, group_id=9002)
+        self.assertFalse(limit_reached(user))       # staff
+
+    @override_settings(FORUM_SSO_SECRET=TEST_SSO_SECRET)
+    def test_page_says_that_the_limit_is_reached_and_keeps_the_text(self):
+        self.client.get('/sso/social-login/?token=' + _make_sso_token(email='busy@example.com', jti='busy-1'))
+        user = self.User.objects.get(email='busy@example.com')
+        self._questions(user, 10)
+        message = 'You have asked 10 questions today'
+        self.assertContains(self.client.get('/new-question/'), message)
+        answer = self.client.post('/new-question/', {'title': 'Number eleven', 'body': 'My long text'})
+        self.assertContains(answer, message)
+        self.assertContains(answer, 'Number eleven')
+        self.assertEqual(Question.objects.filter(uid=user.id).count(), 10)
+
+    def test_one_mail_for_all_new_questions(self):
+        user = self.User.objects.create(username='mail_user', email='mail@example.com', is_active=True)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        state = os.path.join(folder, 'last-question')
+
+        def run():
+            mail.outbox = []
+            call_command('mail_new_questions', state, stdout=StringIO())
+            return mail.outbox
+
+        self._questions(user, 3)
+        self.assertEqual(run(), [])                 # first time: only remembers where to start
+        self.assertEqual(run(), [])                 # nothing new: no mail
+        self._questions(user, 60, title='A <b>bold</b> title')
+        self._questions(user, 1, title='Held back', status=2)
+        with patch('website.management.commands.mail_new_questions.EmailMultiAlternatives.send', side_effect=OSError):
+            with self.assertRaises(OSError):
+                run()                               # mail not possible: the next run has the same questions
+        sent, = run()
+        self.assertEqual(sent.subject, '60 new forum questions')
+        self.assertEqual(sent.to, ['team@spoken-tutorial.org', 'team@fossee.in'])
+        self.assertEqual(sent.body.count('/question/'), 50)
+        self.assertIn('And 10 more', sent.body)
+        self.assertIn('What <ul> is', sent.body)
+        page = sent.alternatives[0][0]
+        self.assertIn('A &lt;b&gt;bold&lt;/b&gt; title', page)
+        self.assertNotIn('Held back', page)
+        self.assertEqual(run(), [])
+
+
+class ViewCounterTests(SimpleTestCase):
+    """The views are written in the background, all of them, also when the database was away in between."""
+
+    def setUp(self):
+        self.saved = {}
+        self.broken = 0
+        for p in (patch.object(view_counter, 'INTERVAL', 0.05), patch.object(view_counter, 'Question'), patch.object(view_counter, 'connection')):
+            mock = p.start()
+            self.addCleanup(p.stop)
+            if p.attribute == 'Question':
+                mock.objects.filter.side_effect = lambda id: SimpleNamespace(update=lambda **values: self.update(id, values))
+
+    def update(self, question_id, values):
+        if self.broken:
+            self.broken -= 1
+            raise OperationalError('the database is away')
+        self.saved[question_id] = self.saved.get(question_id, 0) + values['views'].rhs.value
+
+    def wait(self):
+        for _ in range(100):
+            if view_counter._writer is None:
+                return
+            time.sleep(0.05)
+        self.fail('the writer does not end')
+
+    def test_views_are_added_up(self):
+        for question_id in (5, 7, 5, 5):
+            view_counter.count_view(question_id)
+        self.assertEqual(self.saved, {})        # nobody has to wait for the database
+        self.wait()
+        self.assertEqual(self.saved, {5: 3, 7: 1})
+
+    def test_nothing_is_lost_when_the_database_is_away(self):
+        self.broken = 2
+        view_counter.count_view(5)
+        view_counter.count_view(7)
+        with self.assertLogs('website.view_counter', 'ERROR'):
+            self.wait()
+        self.assertEqual(self.saved, {5: 1, 7: 1})
 
 if __name__ == '__main__':
     unittest.main()

@@ -54,11 +54,11 @@ def _send_webhook(payload):
     Runs in a daemon thread so the forum response is never delayed.
     Fails silently — the forum must keep working even if the Social app is down.
     """
-    
-    webhook_url = "https://social.edupyramids.org/api/webhooks/forum" 
+
+    webhook_url = settings.SOCIAL_WEBHOOK_URL
 
     if not webhook_url:
-        return  
+        return
 
     headers = {
         'Content-Type': 'application/json',
@@ -89,8 +89,8 @@ def _build_payload(event_type, instance, sender):
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
-    
-    
+
+
     user_email = ""
     try:
         user = User.objects.get(id=instance.uid)

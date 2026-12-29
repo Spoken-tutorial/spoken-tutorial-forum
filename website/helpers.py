@@ -1,37 +1,29 @@
-import re
 import hashlib
-from website.models import Question
-from nltk.corpus import stopwords 
-from nltk.tokenize import word_tokenize
-from sklearn.metrics.pairwise import cosine_similarity
-sw = stopwords.words('english')
+import math
+import re
+import subprocess
+
+# English words without a meaning of their own (list of the nltk library), left out when titles are compared
+STOPWORDS = frozenset("""
+i me my myself we our ours ourselves you your yours yourself yourselves he him his himself she her hers herself it its
+itself they them their theirs themselves what which who whom this that these those am is are was were be been being have
+has had having do does did doing a an the and but if or because as until while of at by for with about against between
+into through during before after above below to from up down in out on off over under again further then once here there
+when where why how all any both each few more most other some such no nor not only own same so than too very s t can will
+just don should now d ll m o re ve y ain aren couldn didn doesn hadn hasn haven isn ma mightn mustn needn shan shouldn
+wasn weren won wouldn
+""".split())
+
 
 def get_video_info(path):
-    """Uses ffmpeg to determine information about a video. This has not been broadly
-    tested and your milage may vary"""
-
-    from decimal import Decimal
-    import subprocess
-    import re
-
-    process = subprocess.Popen(['/usr/bin/ffmpeg', '-i', path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    stdout, stderr = process.communicate()
-    duration_m = re.search(r"Duration:\s{1}(?P<hours>\d+?):(?P<minutes>\d+?):(?P<seconds>\d+\.\d+?)", stdout.decode("UTF-8"), re.DOTALL).groupdict()
-    info_m = re.search(r": Video: (?P<codec>.*?), (?P<profile>.*?), (?P<width>.*?)x(?P<height>.*?), ", stdout.decode("UTF-8"), re.DOTALL).groupdict()
-    hours = Decimal(duration_m['hours'])
-    minutes = Decimal(duration_m['minutes'])
-    seconds = Decimal(duration_m['seconds'])
-
-    total = 0
-    total += 60 * 60 * hours
-    total += 60 * minutes
-    total += seconds
-
-    info_m['hours'] = hours
-    info_m['minutes'] = minutes
-    info_m['seconds'] = seconds
-    info_m['duration'] = total
-    return info_m
+    """Asks ffmpeg for the length of a video: hours, minutes, seconds."""
+    process = subprocess.run(['/usr/bin/ffmpeg', '-hide_banner', '-i', path], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+    duration = re.search(r"Duration:\s(\d+):(\d+):(\d+)", process.stdout.decode("UTF-8", "replace"))
+    if not duration:
+        raise ValueError('ffmpeg finds no length in ' + path)
+    hours, minutes, seconds = (int(part) for part in duration.groups())
+    return {'hours': hours, 'minutes': minutes, 'seconds': seconds}
 
 
 def make_cache_key(prefix, *parts):
@@ -78,33 +70,30 @@ def prettify(string):
     string = string.replace('-', ' ')
     string = string.strip()
     string = string.replace(' ', '-')
-    string = re.sub('[^A-Za-z0-9\-]+', '', string)
+    string = re.sub(r'[^A-Za-z0-9\-]+', '', string)
     string = re.sub('-+', '-', string)
     return string
 
 
 def pre_process(text):
-    text=text.lower()                       # lowercase
-    text=re.sub("<!--?.*?-->","",text)      # remove tags
-    text=re.sub("(\\d|\\W)+"," ",text)      # remove special characters and digits
+    text = text.lower()                          # lowercase
+    text = re.sub("<!--?.*?-->", "", text)       # remove tags
+    text = re.sub(r"(\d|\W)+", " ", text)        # remove special characters and digits
     return text
 
-def clean_user_data(text):
-    words = word_tokenize(pre_process(text.lower()))
-    clean_list = [w for w in words if not w in sw]
-    return clean_list
 
-def get_similar_questions(user_ques,question):
-    total = []
-    l1 = []
-    l2 = []
-    question = word_tokenize(pre_process(question))
-    question =[w for w in question if not w in sw]
+def clean_user_data(text):
+    """The words of a title that count when titles are compared."""
+    # "cannot" and a few others are two words, as in the nltk library that was used before
+    text = re.sub(r"\b(can(?=not\b)|gim(?=me\b)|gon(?=na\b)|got(?=ta\b)|lem(?=me\b)|wan(?=na\b))", r"\1 ", pre_process(text))
+    return [word for word in text.split() if word not in STOPWORDS]
+
+
+def get_similar_questions(user_ques, question):
+    """How similar are two titles, from 0 to 1? (cosine of the words they contain). user_ques is a result of clean_user_data()."""
+    question = clean_user_data(question)
     total = user_ques + question
-    for w in total: 
-        if w in user_ques: l1.append(1) # create a vector 
-        else: l1.append(0) 
-        if w in question: l2.append(1) 
-        else: l2.append(0)        
-    cs = cosine_similarity((l1,l2))
-    return cs[0][1]
+    in_user = sum(word in user_ques for word in total)
+    in_question = sum(word in question for word in total)
+    in_both = sum(word in user_ques and word in question for word in total)
+    return in_both / math.sqrt(in_user * in_question) if in_both else 0.0

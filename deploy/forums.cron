@@ -1,0 +1,9 @@
+# Scheduled jobs of the forums, installed as /etc/cron.d/forums. Errors come by mail, normal messages are in: journalctl -t forums-sessions, -t forums-mail
+MAILTO=root
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# The account forumsweb has no home folder. Without this line cron runs none of these jobs ("chdir failed").
+HOME=/var/lib/forums
+# every night: remove expired sessions, in small steps
+40 3 * * * forumsweb nice /websites_dir/st_forums3/env-django52/bin/python /websites_dir/st_forums3/forum52/manage.py clear_expired_sessions | logger -t forums-sessions
+# every hour: one mail to the team with all new questions of the last hour
+0 * * * * forumsweb flock -n /var/lib/forums/lock /websites_dir/st_forums3/env-django52/bin/python /websites_dir/st_forums3/forum52/manage.py mail_new_questions /var/lib/forums/last-question | logger -t forums-mail

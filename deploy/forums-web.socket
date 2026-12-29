@@ -1,0 +1,13 @@
+# The address where nginx reaches the forums. It stays open while the service restarts: requests wait, none is lost.
+[Unit]
+Description=Spoken Tutorial Forums (socket for nginx)
+
+[Socket]
+ListenStream=/run/forums-web/uwsgi.sock
+SocketUser=root
+SocketGroup=apache
+SocketMode=0660
+Backlog=512
+
+[Install]
+WantedBy=sockets.target
