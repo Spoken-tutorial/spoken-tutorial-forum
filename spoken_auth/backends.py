@@ -1,21 +1,25 @@
-# from django.contrib.auth.models import User
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import update_last_login
-from django.contrib.auth.signals import user_logged_in
+from django.contrib.auth.hashers import check_password
 
 User = get_user_model()
 
 
 class DrupalAuthBackend:
+    """
+    Login with the username and password of the main site (spoken-tutorial.org).
+
+    The password is only checked. It is never stored again in another form here (User.check_password() would do that):
+    this is left to the main site, to which the accounts belong.
+    """
+
     def authenticate(self, request, username=None, password=None):
-        user_logged_in.disconnect(update_last_login)
         try:
             user = User.objects.get(username=username, is_active=True)
-            if user.check_password(password):
-                return user
-            return None
         except User.DoesNotExist:
             return None
+        if check_password(password, user.password):
+            return user
+        return None
 
     def get_user(self, user_id):
         try:

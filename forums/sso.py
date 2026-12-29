@@ -89,7 +89,7 @@ def _split_name(name):
         return '', ''
     if len(parts) == 1:
         return parts[0][:30], ''
-    return parts[0][:30], ' '.join(parts[1:])[:150]
+    return parts[0][:30], ' '.join(parts[1:])[:50]     # the main site has room for 50 characters
 
 
 def _build_unique_username(User, email, swayam_sub=''):
