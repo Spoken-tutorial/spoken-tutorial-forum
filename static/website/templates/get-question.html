@@ -43,7 +43,7 @@
         
         <span class="category">
             <small>
-                <a href="{% url 'website:filter' question.category %}">
+                <a href="{{ question.filter_urls.category }}">
                     {{ question.category }}
                 </a>
             </small>
@@ -51,7 +51,7 @@
         
         <span class="tutorial">
             <small>
-                <a href="{% url 'website:filter' question.category question.tutorial %}">
+                <a href="{{ question.filter_urls.tutorial }}">
                     {{ question.tutorial}}
                 </a>
             </small>
@@ -59,7 +59,7 @@
         
         <span class="minute_range {% if question.minute_range == 'None' %}hideme{% endif %}">
             <small>
-                <a href="{% url 'website:filter' question.category question.tutorial question.minute_range %}">
+                <a href="{{ question.filter_urls.minute }}">
                     {{ question.minute_range }} min
                 </a>
             </small>
@@ -67,7 +67,7 @@
         
         <span class="second_range {% if question.minute_range == 'None' %}hideme{% endif %}">
             <small>
-                <a href="{% url 'website:filter' question.category question.tutorial question.minute_range question.second_range%}">
+                <a href="{{ question.filter_urls.second }}">
                     {{ question.second_range }} sec
                 </a>
             </small>
@@ -136,7 +136,7 @@
             </small>
             
             <span class="user">
-                {{ question.cached_user|default:question.user }}
+                {{ question.cached_user }}
             </span>
         </span>
     </div> <!-- /.question -->
@@ -169,7 +169,7 @@
                 </small>
                 
                 <span class="user">
-                    {{ answer.cached_user|default:answer.user }}
+                    {{ answer.cached_user }}
                 </span>
             </span>
             {% if user|can_edit:answer  %}
@@ -199,7 +199,7 @@
                         </small>
                         
                         <span class="user">
-                            {{ comment.cached_user|default:comment.user }}
+                            {{ comment.cached_user }}
                         </span>
                     </span>
                     {% if user|can_edit:comment %}

@@ -2,7 +2,7 @@
     <small class="latest">
         <a href="{% url 'website:get_question' question.id %}">{{ question.title }}</a>
     </small>
-    <a class="btn btn-xs btn-block btn-primary" href="{% url 'website:filter' question.category %}">View previous questions</a>
+    <a class="btn btn-xs btn-block btn-primary" href="{{ question.filter_urls.category }}">View previous questions</a>
 {% else %}
     <small class="latest">
         Be the first to ask question.
