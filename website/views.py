@@ -380,21 +380,14 @@ def question_answer(request):
                             Your question titled <b>"{1}"</b> has been answered.<br>
                             Link: {2}<br><br>
                             Regards,<br>
-                            Spoken Tutorial Forums
+                            EduPyramids Forums
                         """.format(
                             user.username,
                             question.title,
-                            'http://forums.spoken-tutorial.org/question/' + str(question.id) + "#answer" + str(answer.id)
+                            f"{settings.FORUM_BASE_URL}/question/{question.id}#answer{answer.id}"
                         )
 
-                        email = EmailMultiAlternatives(
-                            subject, '', 'forums',
-                            [user.email],
-                            headers={"Content-type": "text/html;charset=iso-8859-1"}
-                        )
-
-                        email.attach_alternative(message, "text/html")
-                        email.send(fail_silently=True)
+                        forums_mail(user.email, subject, message)
                         # End of email send
                 except User.DoesNotExist as e:
                     pass
@@ -431,10 +424,10 @@ def answer_comment(request):
                 A comment has been posted on your answer.<br>
                 Link: {1}<br><br>
                 Regards,<br>
-                Spoken Tutorial Forums
+                EduPyramids Forums
             """.format(
                 user.username,
-                "http://forums.spoken-tutorial.org/question/" + str(answer.question.id) + "#answer" + str(answer.id)
+                f"{settings.FORUM_BASE_URL}/question/{answer.question.id}#answer{answer.id}"
             )
             forums_mail(user.email, subject, message)
 
@@ -459,10 +452,10 @@ def answer_comment(request):
                 A reply has been posted on your comment.<br>
                 Link: {1}<br><br>
                 Regards,<br>
-                Spoken Tutorial Forums
+                EduPyramids Forums
             """.format(
                 user.username,
-                "http://forums.spoken-tutorial.org/question/" + str(answer.question.id) + "#answer" + str(answer.id)
+                f"{settings.FORUM_BASE_URL}/question/{answer.question.id}#answer{answer.id}"
             )
             forums_mail(user.email, subject, message)
     return HttpResponseRedirect("/question/" + str(answer.question.id) + "#")
@@ -631,23 +624,18 @@ def new_question(request):
             #send update mail only for verified users, to avoid spam mail
             if user_has_role:
                 subject = 'New Forum Question'
+                question_url = f"{settings.FORUM_BASE_URL}/question/{question.id}"
                 message = f"""
-                    The following new question has been posted in the Spoken Tutorial Forum: <br>
+                    The following new question has been posted in the EduPyramids Forum: <br>
                     Title: <b>{question.title}</b><br>
                     Category: <b>{question.category}</b><br>
                     Tutorial: <b>{question.tutorial}</b><br>
-                    Link: <a href="http://forums.spoken-tutorial.org/question/{question.id}">
-                        http://forums.spoken-tutorial.org/question/{question.id}
+                    Link: <a href="{question_url}">
+                        {question_url}
                     </a><br>
                     Question: <b>{question.body}</b><br>
                 """
-                email = EmailMultiAlternatives(
-                    subject, '', 'forums',
-                    ['team@spoken-tutorial.org', 'team@fossee.in'],
-                    headers={"Content-type": "text/html;charset=iso-8859-1"}
-                )
-                email.attach_alternative(message, "text/html")
-                email.send(fail_silently=True)
+                forums_mail(settings.FORUM_NOTIFICATION_EMAILS, subject, message)
             return HttpResponseRedirect('/')
 
         # If form not valid -> re-render with errors
@@ -1030,9 +1018,14 @@ def ajax_vote(request):
 
 def forums_mail(to='', subject='', message=''):
     # Start of email send
+    recipients = (
+        list(to)
+        if isinstance(to, (list, tuple))
+        else [addr.strip() for addr in to.split(',') if addr.strip()]
+    )
     email = EmailMultiAlternatives(
-        subject, '', 'forums',
-        to.split(','),
+        subject, '', settings.FORUM_FROM_EMAIL,
+        recipients,
         headers={"Content-type": "text/html;charset=iso-8859-1"}
     )
     email.attach_alternative(message, "text/html")
@@ -1062,12 +1055,11 @@ def unanswered_notification(request):
                 total_count,
                 question.title,
                 question.category,
-                'http://forums.spoken-tutorial.org/question/' + str(question.id)
+                f"{settings.FORUM_BASE_URL}/question/{question.id}"
             )
-    to = "team@spoken-tutorial.org, team@fossee.in"
     subject = "Unanswered questions in the forums."
     if total_count:
-        forums_mail(to, subject, message)
+        forums_mail(settings.FORUM_NOTIFICATION_EMAILS, subject, message)
     return HttpResponse(message)
 
 

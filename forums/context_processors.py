@@ -19,4 +19,5 @@ def social_integration(request):
     return {
         'SOCIAL_BASE_URL': base_url,
         'SOCIAL_RETURN_URL': '{}{}'.format(base_url, return_path),
+        'FORUM_BASE_URL': (getattr(settings, 'FORUM_BASE_URL', '') or '').rstrip('/'),
     }

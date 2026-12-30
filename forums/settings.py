@@ -328,3 +328,8 @@ VIDEO_PATH = os.getenv("VIDEO_PATH")
 
 FORUM_SSO_SECRET = os.getenv("FORUM_SSO_SECRET", "")
 SOCIAL_BASE_URL = (os.getenv("SOCIAL_BASE_URL") or "https://social.edupyramids.org").rstrip("/")
+FORUM_BASE_URL = os.getenv("FORUM_BASE_URL", "").rstrip("/")
+FORUM_FROM_EMAIL = os.getenv("FORUM_FROM_EMAIL", "")
+FORUM_NOTIFICATION_EMAILS = [
+    email.strip() for email in os.getenv("FORUM_NOTIFICATION_EMAILS", "").split(",") if email.strip()
+]
